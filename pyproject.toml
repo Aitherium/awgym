@@ -8,7 +8,7 @@ version = "0.1.1"
 description = "An ARC training gym — a game a world model can watch, and six roles that play through it. Wraps the vendored NVIDIA dream-team ARC-AGI-3 solver seams (ARCAGI3Env + RHAE) and drives the LeWM world-model service through its HTTP API."
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "Apache-2.0" }
+license = { text = "LicenseRef-MITNC-1.0" }
 # gym core talks HTTP to LeWM (:8197) and imports the VENDORED dream-team tree
 # at runtime (ARC_GYM_DREAMTEAM_ROOT) — the monorepo never carries that code.
 dependencies = [
