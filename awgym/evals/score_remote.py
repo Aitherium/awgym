@@ -19,6 +19,7 @@ fleet template mounts the combined bundle for every service).
 from __future__ import annotations
 
 import os
+import ssl
 import sys
 
 import httpx
@@ -43,6 +44,13 @@ def _ca() -> str | None:
     return None
 
 
+def _verify() -> ssl.SSLContext | bool:
+    ca_path = _ca()
+    if ca_path:
+        return ssl.create_default_context(cafile=ca_path)
+    return True
+
+
 def main() -> int:
     key = os.environ.get("AITHER_INTERNAL_SECRET") or os.environ.get(
         "AITHER_INTERNAL_SECRET_PREVIOUS") or ""
@@ -57,7 +65,7 @@ def main() -> int:
     try:
         r = httpx.post(gym_url,
                        headers={"X-Internal-Token": key},
-                       verify=_ca(), timeout=180)
+                       verify=_verify(), timeout=180)
         r.raise_for_status()
     except Exception as exc:  # noqa: BLE001 — any transport failure is DEAD
         print(f"DEAD: gym service unreachable — {type(exc).__name__}: "

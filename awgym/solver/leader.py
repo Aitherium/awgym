@@ -59,20 +59,28 @@ def _ca() -> Optional[str]:
 
 def _leader_call(system: str, context: str, timeout: float = 300.0) -> str:
     """One leader LLM call through MicroScheduler (fail-closed)."""
-    if not _INTERNAL_KEY:
+    internal_key = (
+        _INTERNAL_KEY
+        or os.environ.get("AITHER_INTERNAL_SECRET")
+        or os.environ.get("AITHER_INTERNAL_SECRET_PREVIOUS")
+        or ""
+    )
+    ms_url = _MS_URL or os.environ.get(LEADER_LLM_ENV, "")
+    leader_model = _LEADER_MODEL or os.environ.get("ARC_GYM_LEADER_MODEL", "")
+    if not internal_key:
         raise RuntimeError("AITHER_INTERNAL_SECRET unset — leader LLM refused")
-    if not _MS_URL:
+    if not ms_url:
         raise RuntimeError(
             f"{LEADER_LLM_ENV} unset — leader LLM refused. Set it to your "
             "chat-completions URL; there is no default."
         )
-    if not _LEADER_MODEL:
+    if not leader_model:
         raise RuntimeError(
             "ARC_GYM_LEADER_MODEL unset — leader LLM refused. Set it to the "
             "model name your endpoint serves; there is no default."
         )
     payload = {
-        "model": _LEADER_MODEL,
+        "model": leader_model,
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": context},
@@ -80,8 +88,14 @@ def _leader_call(system: str, context: str, timeout: float = 300.0) -> str:
         "temperature": 0.4,
         "max_tokens": 1024,
     }
-    r = httpx.post(_MS_URL, json=payload, headers={"X-Internal-Key": _INTERNAL_KEY},
-                   verify=_ca(), timeout=timeout)
+    ca_path = _ca()
+    verify: Any = True
+    if ca_path:
+        import ssl
+
+        verify = ssl.create_default_context(cafile=ca_path)
+    r = httpx.post(ms_url, json=payload, headers={"X-Internal-Key": internal_key},
+                   verify=verify, timeout=timeout)
     r.raise_for_status()
     data = r.json()
     try:
@@ -110,7 +124,7 @@ def _parse_actions(decision: dict[str, Any]) -> list[int]:
     """Parse the DECISION's action_sequence field into ints 0-7."""
     raw = decision.get("action_sequence", "")
     if isinstance(raw, list):
-        return [int(a) for a in raw if str(a).isdigit()]
+        return [int(a) for a in raw if str(a).isdigit() and 0 <= int(a) <= 7]
     import re
     return [int(a) for a in re.findall(r"\d+", str(raw)) if int(a) <= 7]
 

@@ -122,7 +122,14 @@ def cmd_train(args: argparse.Namespace) -> int:
 
 def cmd_score(args: argparse.Namespace) -> int:
     from .evals.score_awgym import main as score_main
-    return score_main(["--strict"] if args.strict else [])
+    argv: list[str] = []
+    if args.strict:
+        argv.append("--strict")
+    if args.base:
+        argv.extend(["--base", args.base])
+    if args.ca:
+        argv.extend(["--ca", args.ca])
+    return score_main(argv)
 
 
 def cmd_status(args: argparse.Namespace) -> int:
