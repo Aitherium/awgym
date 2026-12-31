@@ -148,7 +148,7 @@ class HarnessEnv:
             return self._state(before, last=info), 0.0, False, info
         _atomic_write(self._path, content)
         try:
-            score = self._scorer.score_once()
+            score = self._scorer.score(baseline=self._current_score).value
         except ScoreError as exc:
             self._refused += 1
             _atomic_write(self._path, before)
@@ -156,6 +156,9 @@ class HarnessEnv:
                     "current_score": self._current_score, "reason": str(exc)[:400]}
             self._history.append(info)
             return self._state(before, last=info), 0.0, False, info
+        except BaseException:
+            _atomic_write(self._path, before)
+            raise
         prev = self._current_score
         improved = prev is None or self.harness.better(score, prev)
         if prev is None:

@@ -11,7 +11,8 @@ the base URL and the CA via ARC_GYM_LEWM_BASE and ARC_GYM_LEWM_CA.
 from __future__ import annotations
 
 import os
-from typing import Any, Optional
+import ssl
+from typing import Any
 
 import httpx
 
@@ -21,11 +22,21 @@ from ..config import internal_ca, lewm_base, lewm_token
 
 class LeWMClient:
     def __init__(self, base: str | None = None, token: str | None = None,
-                 ca: str | None = None, timeout: float = 120.0):
+                 ca: str | bool | None = None, timeout: float = 120.0):
         self.base = (base or lewm_base()).rstrip("/")
         self.token = token if token is not None else lewm_token()
-        self._ca = ca or os.environ.get(CA_ENV) or internal_ca()
+        if isinstance(ca, bool):
+            self._ca: str | bool = ca
+        else:
+            self._ca = ca or os.environ.get(CA_ENV) or internal_ca()
         self._timeout = timeout
+
+    def _verify(self) -> ssl.SSLContext | bool:
+        if isinstance(self._ca, bool):
+            return self._ca
+        if not self._ca:
+            return True
+        return ssl.create_default_context(cafile=self._ca)
 
     def _headers(self, write: bool = False) -> dict[str, str]:
         h = {"Content-Type": "application/json"}
@@ -34,14 +45,14 @@ class LeWMClient:
         return h
 
     def _post(self, path: str, payload: dict, write: bool = False) -> dict:
-        with httpx.Client(verify=self._ca, timeout=self._timeout) as c:
+        with httpx.Client(verify=self._verify(), timeout=self._timeout) as c:
             r = c.post(f"{self.base}{path}", json=payload,
                        headers=self._headers(write))
             r.raise_for_status()
             return r.json()
 
     def _get(self, path: str) -> dict:
-        with httpx.Client(verify=self._ca, timeout=self._timeout) as c:
+        with httpx.Client(verify=self._verify(), timeout=self._timeout) as c:
             r = c.get(f"{self.base}{path}")
             r.raise_for_status()
             return r.json()
@@ -60,7 +71,7 @@ class LeWMClient:
         return self._post("/predict", {"z": z, "action": action, "ctx": ctx})["z_hat"]
 
     def surprise(self, grid: list, action: int, next_grid: list,
-                 cond: Any = None, next_cond: Any = None, ctx: Any = None) -> Optional[float]:
+                 cond: Any = None, next_cond: Any = None, ctx: Any = None) -> float | None:
         out = self._post("/surprise", {
             "grid": grid, "action": action, "next_grid": next_grid,
             "cond": cond, "next_cond": next_cond, "ctx": ctx})
@@ -72,7 +83,7 @@ class LeWMClient:
     def probe(self, grid: list, cond: Any = None) -> dict:
         return self._post("/probe", {"grid": grid, "cond": cond})
 
-    def value(self, grid: list) -> Optional[float]:
+    def value(self, grid: list) -> float | None:
         return self._post("/value", {"grid": grid}).get("value")
 
     # -- writes (X-WM-Token) --------------------------------------------

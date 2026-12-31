@@ -148,8 +148,8 @@ class Trainer:
             session = GameSession(game=pool[gid], policy=pol,
                                   max_steps=max_steps)
             for t in session.play():
-                s = self.client.surprise(t.grid, t.action, t.next_grid,
-                                         ctx=t.game_id)
+                # NO ctx: SurpriseReq.ctx expects Optional[List[float]], not a game id string.
+                s = self.client.surprise(t.grid, t.action, t.next_grid)
                 if s is not None:
                     total += s
                     count += 1

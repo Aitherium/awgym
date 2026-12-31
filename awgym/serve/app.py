@@ -22,9 +22,10 @@ Endpoints mirror what the portal panel and MCP tools consume:
 from __future__ import annotations
 
 import asyncio
+import hmac
 import os
 import uuid
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException
 
@@ -37,6 +38,7 @@ from ..wm.lewm_client import LeWMClient
 from ..wm.trainer import Trainer
 
 _RUNS: dict[str, dict[str, Any]] = {}
+_BG_TASKS: set[asyncio.Task[Any]] = set()
 
 # Write-path auth: the WM's own /observe /train /save are token-enforced
 # (provisioned 2026-08-30, fail-open fixed). The gym service must NOT inherit
@@ -46,22 +48,19 @@ _RUNS: dict[str, dict[str, Any]] = {}
 # X-Internal-Token — but the genesis /gym proxy forwards ONLY x-internal-token,
 # measured 2026-08-30, so callers through genesis must use that spelling).
 # Unset = FAIL-CLOSED: writes are refused with 503, never silently accepted.
-# fleet internal key (AITHER_INTERNAL_SECRET, sent as X-Internal-Key /
-# X-Internal-Token — the genesis proxy forwards both). Unset = FAIL-CLOSED:
-# writes are refused with 503, never silently accepted.
 _INTERNAL_KEY = os.environ.get("AITHER_INTERNAL_SECRET") or ""
 
 
-def _require_internal_key(x_internal_key: Optional[str] = None,
-                          x_internal_token: Optional[str] = None) -> None:
+def _require_internal_key(x_internal_key: str | None = None,
+                          x_internal_token: str | None = None) -> None:
     if not _INTERNAL_KEY:
         raise HTTPException(status_code=503, detail="gym write auth unconfigured")
     sent = x_internal_key or x_internal_token
-    if not sent or sent != _INTERNAL_KEY:
+    if not sent or not hmac.compare_digest(sent, _INTERNAL_KEY):
         raise HTTPException(status_code=401, detail="invalid or missing internal key")
 
 
-def create_app(base: Optional[str] = None, ca: Optional[str] = None) -> FastAPI:
+def create_app(base: str | None = None, ca: str | None = None) -> FastAPI:
     app = FastAPI(title="awgym", version="0.1.1")
     client = LeWMClient(base=base, ca=ca)
     trainer = Trainer(client=client)
@@ -79,8 +78,8 @@ def create_app(base: Optional[str] = None, ca: Optional[str] = None) -> FastAPI:
 
     @app.post("/gym/runs")
     async def start_run(payload: dict,
-                        x_internal_key: Optional[str] = Header(default=None),
-                        x_internal_token: Optional[str] = Header(default=None)) -> dict:
+                        x_internal_key: str | None = Header(default=None),
+                        x_internal_token: str | None = Header(default=None)) -> dict:
         _require_internal_key(x_internal_key, x_internal_token)
         game_id = payload.get("game_id")
         steps = int(payload.get("steps") or 60)
@@ -92,21 +91,30 @@ def create_app(base: Optional[str] = None, ca: Optional[str] = None) -> FastAPI:
             else trainer._random_policy
 
         async def _run() -> None:
-            session = GameSession(game=game, policy=policy, max_steps=steps)
-            transitions = await asyncio.to_thread(session.play)
-            out = str(data_root() / "recordings" / f"{run_id}.recording.jsonl")
-            with Recorder(out) as rec:
-                for t in transitions:
-                    rec.write_transition(t)
-            observed = trainer._observe_transitions(transitions)
-            row = append_run({"run_id": run_id, "game_id": game.game_id,
-                              "steps": len(transitions), "score": 0,
-                              "observed": observed, "policy": policy_name,
-                              "recording": out})
-            _RUNS[run_id] = {"status": "done", "row": row}
+            try:
+                session = GameSession(game=game, policy=policy, max_steps=steps)
+                transitions = await asyncio.to_thread(session.play)
+                out = str(data_root() / "recordings" / f"{run_id}.recording.jsonl")
+                with Recorder(out) as rec:
+                    for t in transitions:
+                        rec.write_transition(t)
+                observed = trainer._observe_transitions(transitions)
+                row = append_run({"run_id": run_id, "game_id": game.game_id,
+                                  "steps": len(transitions), "score": 0,
+                                  "observed": observed, "policy": policy_name,
+                                  "recording": out})
+                _RUNS[run_id] = {"status": "done", "row": row}
+            except Exception as exc:  # noqa: BLE001 - surface run failure instead of stuck running
+                _RUNS[run_id] = {
+                    "status": "failed",
+                    "game_id": game.game_id,
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
 
         _RUNS[run_id] = {"status": "running", "game_id": game.game_id}
-        asyncio.create_task(_run())
+        task = asyncio.create_task(_run())
+        _BG_TASKS.add(task)
+        task.add_done_callback(_BG_TASKS.discard)
         return {"run_id": run_id, "status": "running",
                 "game_id": game.game_id}
 
@@ -124,15 +132,15 @@ def create_app(base: Optional[str] = None, ca: Optional[str] = None) -> FastAPI:
 
     @app.post("/gym/train")
     def train(payload: dict,
-              x_internal_key: Optional[str] = Header(default=None),
-              x_internal_token: Optional[str] = Header(default=None)) -> dict:
+              x_internal_key: str | None = Header(default=None),
+              x_internal_token: str | None = Header(default=None)) -> dict:
         _require_internal_key(x_internal_key, x_internal_token)
         steps = int(payload.get("steps") or trainer.burst_steps)
         return {"burst": trainer.client.train(steps=steps).get("result")}
 
     @app.post("/gym/score-run")
-    def score_run(x_internal_key: Optional[str] = Header(default=None),
-                  x_internal_token: Optional[str] = Header(default=None)) -> dict:
+    def score_run(x_internal_key: str | None = Header(default=None),
+                  x_internal_token: str | None = Header(default=None)) -> dict:
         """The harness scorer, run where the runtime is (this container holds
         the vendored tree + in-network WM access; the ratchet's host has
         neither — measured 2026-08-30). Mirrors score_awgym --strict:
@@ -162,6 +170,15 @@ def create_app(base: Optional[str] = None, ca: Optional[str] = None) -> FastAPI:
     # like the other write surfaces.
     sim_backend = os.environ.get("ARC_GYM_SIMULATOR_BACKEND", "lewm").lower()
 
+    _RESULT_WRAP: dict[str, str] = {
+        "encode": "z",
+        "predict": "z",
+        "surprise": "surprise",
+        "decode": "grid",
+        "value": "value",
+        "save": "ok",
+    }
+
     def _sim(name: str, *args: Any, **kwargs: Any) -> dict:
         """Dispatch one LeWM call, or the stub's identity answer."""
         if sim_backend == "stub":
@@ -180,7 +197,11 @@ def create_app(base: Optional[str] = None, ca: Optional[str] = None) -> FastAPI:
                 "save": {"ok": True, "backend": "stub"},
             }
             return stub.get(name, {"backend": "stub"})
-        return getattr(client, name)(*args, **kwargs)
+        raw = getattr(client, name)(*args, **kwargs)
+        if isinstance(raw, dict):
+            return raw
+        key = _RESULT_WRAP.get(name, "result")
+        return {key: raw, "backend": "lewm"}
 
     @app.get("/gym/wm/health")
     def wm_health() -> dict:
@@ -222,8 +243,8 @@ def create_app(base: Optional[str] = None, ca: Optional[str] = None) -> FastAPI:
 
     @app.post("/gym/wm/observe")
     def wm_observe(payload: dict,
-                   x_internal_key: Optional[str] = Header(default=None),
-                   x_internal_token: Optional[str] = Header(default=None)) -> dict:
+                   x_internal_key: str | None = Header(default=None),
+                   x_internal_token: str | None = Header(default=None)) -> dict:
         _require_internal_key(x_internal_key, x_internal_token)
         return _sim("observe", payload.get("grid"),
                     action=int(payload.get("action", 0)),
@@ -231,15 +252,15 @@ def create_app(base: Optional[str] = None, ca: Optional[str] = None) -> FastAPI:
 
     @app.post("/gym/wm/train")
     def wm_train(payload: dict,
-                 x_internal_key: Optional[str] = Header(default=None),
-                 x_internal_token: Optional[str] = Header(default=None)) -> dict:
+                 x_internal_key: str | None = Header(default=None),
+                 x_internal_token: str | None = Header(default=None)) -> dict:
         _require_internal_key(x_internal_key, x_internal_token)
         return _sim("train", int(payload.get("steps") or 100))
 
     @app.post("/gym/wm/save")
     def wm_save(payload: dict,
-                x_internal_key: Optional[str] = Header(default=None),
-                x_internal_token: Optional[str] = Header(default=None)) -> dict:
+                x_internal_key: str | None = Header(default=None),
+                x_internal_token: str | None = Header(default=None)) -> dict:
         _require_internal_key(x_internal_key, x_internal_token)
         return _sim("save", payload.get("path") or "")
 

@@ -379,11 +379,13 @@ def mcts_policy(env: Any = None, *, engine: Any = None, env_factory: Any = None,
         try:
             eng = engine
             if eng is None:
-                from lib.cognitive.UnifiedMCTS import MCTSConfig, UnifiedMCTS
-                eng = UnifiedMCTS(
+                import importlib
+
+                mcts_mod = importlib.import_module("lib.cognitive.UnifiedMCTS")
+                eng = mcts_mod.UnifiedMCTS(
                     config if config is not None
-                    else MCTSConfig(iterations=int(iterations),
-                                    time_limit=float(time_limit)))
+                    else mcts_mod.MCTSConfig(iterations=int(iterations),
+                                             time_limit=float(time_limit)))
             result = _run_coro(eng.search(_MCTSView(target.clone())))
         except Exception as exc:  # noqa: BLE001 - an unavailable engine is a refusal
             learn = getattr(session, "learn", None)
