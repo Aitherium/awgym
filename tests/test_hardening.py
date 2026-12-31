@@ -120,3 +120,11 @@ def test_serve_wm_endpoints_return_dicts_in_lewm_mode(monkeypatch: Any) -> None:
             headers={"X-Internal-Token": "k-secret"},
         )
         assert r_save.status_code == 200 and r_save.json()["ok"] is True
+
+
+def test_score_remote_verify_defaults_true_not_none(monkeypatch: Any) -> None:
+    from awgym.evals import score_remote
+
+    monkeypatch.setattr(score_remote, "_ca", lambda: None)
+    assert score_remote._verify() is True
+
